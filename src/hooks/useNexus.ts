@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useCallback, useRef } from 'react';
+import { useState, useCallback, useRef, useEffect } from 'react';
 import { useVoice } from './useVoice';
 import type { OrbState } from '../components/Orb';
 
@@ -21,6 +21,10 @@ export function useNexus() {
   const [history, setHistory] = useState<ChatMessage[]>([]);
   const [transcriptLines, setTranscriptLines] = useState<TranscriptLine[]>([]);
   const [statusText, setStatusText] = useState('SISTEMA PRONTO');
+  const [youtubeVideoId, setYoutubeVideoId] = useState<string | null>(null);
+  const [isMuted, setIsMuted] = useState(false);
+  const [voiceId, setVoiceId] = useState('ErXwobaYiN019PkySvjV'); // Default Antoni (Homem 1)
+  const isMutedRef = useRef(false);
   const isProcessing = useRef(false);
 
   const addTranscriptLine = useCallback((speaker: 'user' | 'ai', text: string) => {
@@ -49,10 +53,27 @@ export function useNexus() {
         const data = await res.json();
         const reply: string = data.reply;
         const updatedHistory: ChatMessage[] = data.updatedHistory;
+        const action = data.action;
 
         setHistory(updatedHistory);
-        addTranscriptLine('ai', reply);
+        // addTranscriptLine('ai', reply);
         setStatusText('NEXUS RESPONDENDO');
+
+        if (action) {
+          if (action.name === 'openWebsite') {
+            let url = action.args.url;
+            if (!url.startsWith('http')) url = 'https://' + url;
+            window.open(url, '_blank');
+          } else if (action.name === 'playMusic') {
+            const query = action.args.query;
+            fetch('/api/youtube?q=' + encodeURIComponent(query))
+              .then(res => res.json())
+              .then(apiData => {
+                 if (apiData.videoId) setYoutubeVideoId(apiData.videoId);
+              })
+              .catch(err => console.error('Failed to fetch video:', err));
+          }
+        }
 
         // Speak the response
         voice.speak(reply);
@@ -70,39 +91,62 @@ export function useNexus() {
     []
   );
 
+  const startListeningRef = useRef<() => void>(() => {});
+
+  const historyRef = useRef(history);
+  useEffect(() => { historyRef.current = history; }, [history]);
+
   const voice = useVoice({
-    onTranscript: (text: string) => {
-      addTranscriptLine('user', text);
+    isMuted,
+    voiceId,
+    onTranscript: useCallback((text: string) => {
+      if (isMutedRef.current) return;
+      const cleaned = text.trim();
+      if (!cleaned) return;
       setStatusText('ANALISANDO ENTRADA');
-      sendToAPI(text, history);
-    },
-    onSpeakStart: () => {
+      sendToAPI(cleaned, historyRef.current);
+    }, [sendToAPI]),
+
+    onSpeakStart: useCallback(() => {
       setOrbState('speaking');
       setStatusText('NEXUS RESPONDENDO');
-    },
-    onSpeakEnd: () => {
+    }, []),
+
+    onSpeakEnd: useCallback(() => {
       setOrbState('idle');
       setStatusText('SISTEMA PRONTO');
       isProcessing.current = false;
-    },
-    onListenStart: () => {
+      if (!isMutedRef.current) {
+        setTimeout(() => startListeningRef.current(), 100);
+      }
+    }, []),
+
+    onListenStart: useCallback(() => {
+      if (isMutedRef.current) return;
       setOrbState('listening');
       setStatusText('OUVINDO...');
-    },
-    onListenEnd: () => {
+    }, []),
+
+    onListenEnd: useCallback((error?: string) => {
       if (!isProcessing.current) {
         setOrbState('idle');
         setStatusText('SISTEMA PRONTO');
       }
-    },
+    }, []),
   });
+  startListeningRef.current = voice.startListening;
 
   const handleOrbClick = useCallback(() => {
-    if (orbState === 'speaking') return; // Don't interrupt while speaking
+    if (orbState === 'speaking') {
+      if (typeof window !== 'undefined') window.speechSynthesis.cancel();
+      isProcessing.current = false;
+      voice.startListening();
+      return;
+    }
 
     if (orbState === 'listening') {
       voice.stopListening();
-    } else {
+    } else if (!isMutedRef.current) {
       voice.startListening();
     }
   }, [orbState, voice]);
@@ -112,20 +156,24 @@ export function useNexus() {
     setTranscriptLines([]);
     setStatusText('HISTÓRICO LIMPO');
     setOrbState('idle');
-    // Cancel any ongoing speech
     if (typeof window !== 'undefined') {
       window.speechSynthesis.cancel();
     }
-    setTimeout(() => setStatusText('SISTEMA PRONTO'), 2000);
-  }, []);
+    setTimeout(() => {
+      setStatusText('SISTEMA PRONTO');
+      if (!isMutedRef.current) {
+        voice.startListening();
+      }
+    }, 2000);
+  }, [voice, isMuted]);
 
-  // External API for back-end integration
   const triggerAIResponse = useCallback(
     (text: string) => {
-      addTranscriptLine('ai', text);
+      // addTranscriptLine('ai', text);
       voice.speak(text);
     },
-    [addTranscriptLine, voice]
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [voice]
   );
 
   const onUserSpeech = useCallback(
@@ -144,8 +192,24 @@ export function useNexus() {
     handleOrbClick,
     resetHistory,
     isSupported: voice.isSupported,
-    // External hooks
+    isMuted,
+    setIsMuted: (muted: boolean) => {
+      setIsMuted(muted);
+      isMutedRef.current = muted;
+      if (muted) {
+        voice.stopListening();
+        setOrbState('idle');
+      } else if (!isProcessing.current) {
+        setOrbState('idle');
+        voice.startListening();
+      }
+    },
     triggerAIResponse,
     onUserSpeech,
+    startListening: voice.startListening,
+    youtubeVideoId,
+    setYoutubeVideoId,
+    voiceId,
+    setVoiceId,
   };
 }

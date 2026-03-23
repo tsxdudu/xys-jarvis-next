@@ -1,6 +1,8 @@
 'use client';
 
-import { useEffect, useRef, useCallback, useState } from 'react';
+import { useRef, useCallback, useState, useEffect } from 'react';
+// @ts-ignore
+import ReactBitsOrb from './ReactBitsOrb';
 
 export type OrbState = 'idle' | 'listening' | 'speaking';
 
@@ -11,76 +13,38 @@ interface OrbProps {
 
 export default function Orb({ state, onClick }: OrbProps) {
   const containerRef = useRef<HTMLDivElement>(null);
-  const [magnetOffset, setMagnetOffset] = useState({ x: 0, y: 0 });
-  const barHeights = useRef<number[]>([8, 8, 8, 8, 8, 8, 8]);
-  const [bars, setBars] = useState<number[]>([8, 8, 8, 8, 8, 8, 8]);
-  const animRef = useRef<number>(0);
 
-  // Magnetic cursor effect
-  const handleMouseMove = useCallback((e: MouseEvent) => {
-    if (!containerRef.current) return;
-    const rect = containerRef.current.getBoundingClientRect();
-    const centerX = rect.left + rect.width / 2;
-    const centerY = rect.top + rect.height / 2;
-    const dx = e.clientX - centerX;
-    const dy = e.clientY - centerY;
-    const distance = Math.sqrt(dx * dx + dy * dy);
-    const maxDistance = 200;
+  // Determine properties based on state
+  // Cyan: Hue ~175, Pink: Hue ~340
+  // React Bits Orb might use specific Hue calculations, base color in Shader is purple/blue
+  // Adjust hue:
+  // idle -> cyan-ish offset (-60)
+  // listening -> cyan bright (0)
+  // speaking -> pink/red (offset +150)
+  
+  let hue = 0;
+  let hoverIntensity = 0.5;
+  let rotateOnHover = true;
 
-    if (distance < maxDistance) {
-      const strength = (1 - distance / maxDistance) * 8;
-      setMagnetOffset({
-        x: (dx / distance) * strength,
-        y: (dy / distance) * strength,
-      });
-    } else {
-      setMagnetOffset({ x: 0, y: 0 });
-    }
-  }, []);
-
-  useEffect(() => {
-    window.addEventListener('mousemove', handleMouseMove);
-    return () => window.removeEventListener('mousemove', handleMouseMove);
-  }, [handleMouseMove]);
-
-  // Waveform animation
-  useEffect(() => {
-    const animateBars = () => {
-      const newHeights = barHeights.current.map((_, i) => {
-        if (state === 'idle') {
-          // Gentle breathing — slight variation
-          return 6 + Math.sin(Date.now() / 800 + i * 0.5) * 3;
-        } else if (state === 'listening') {
-          // Lively audio-like dancing
-          return 8 + Math.random() * 35;
-        } else {
-          // Speaking — fast rhythmic
-          return 10 + Math.random() * 40;
-        }
-      });
-      barHeights.current = newHeights;
-      setBars([...newHeights]);
-      animRef.current = requestAnimationFrame(animateBars);
-    };
-
-    animateBars();
-    return () => cancelAnimationFrame(animRef.current);
-  }, [state]);
-
-  const stateClass =
-    state === 'listening'
-      ? 'is-listening'
-      : state === 'speaking'
-        ? 'is-speaking'
-        : '';
+  if (state === 'idle') {
+    hue = -30; // Closer to cyan from base blue/purple
+    hoverIntensity = 0.2;
+  } else if (state === 'listening') {
+    hue = -30; // Pulse cyan
+    hoverIntensity = 1.0;
+  } else if (state === 'speaking') {
+    hue = 200; // Shift entirely to pink/red
+    hoverIntensity = 1.5;
+  }
 
   return (
     <div
       ref={containerRef}
-      className={`orb-container entrance-orb ${stateClass}`}
+      className="relative flex items-center justify-center cursor-pointer transition-transform duration-300 entrance-orb"
       onClick={onClick}
       style={{
-        transform: `translate(${magnetOffset.x}px, ${magnetOffset.y}px)`,
+        width: 'min(800px, 90vw)',
+        height: 'min(800px, 90vh)',
       }}
       role="button"
       aria-label={
@@ -92,28 +56,14 @@ export default function Orb({ state, onClick }: OrbProps) {
       }
       tabIndex={0}
     >
-      {/* Ring 1 — outermost */}
-      <div className="orb-ring orb-ring--1" />
-
-      {/* Ring 2 — middle */}
-      <div className="orb-ring orb-ring--2" />
-
-      {/* Ring 3 — innermost */}
-      <div className="orb-ring orb-ring--3" />
-
-      {/* Core */}
-      <div className="orb-core">
-        {/* Waveform bars */}
-        {bars.map((h, i) => (
-          <div
-            key={i}
-            className="wave-bar"
-            style={{ height: `${h}px` }}
-          />
-        ))}
-
-        {/* Scan line */}
-        <div className="scan-line" />
+      <div className="absolute inset-0" style={{ pointerEvents: 'none' }}>
+        <ReactBitsOrb
+          hue={hue}
+          hoverIntensity={hoverIntensity}
+          rotateOnHover={rotateOnHover}
+          forceHoverState={state !== 'idle'}
+          backgroundColor="transparent"
+        />
       </div>
     </div>
   );

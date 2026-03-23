@@ -2,18 +2,19 @@
 
 import { useCallback, useRef, useState, useEffect } from 'react';
 
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-type SpeechRecognitionType = any;
-
 interface UseVoiceOptions {
+  isMuted?: boolean;
+  voiceId?: string;
   onTranscript: (text: string) => void;
   onSpeakStart: () => void;
   onSpeakEnd: () => void;
   onListenStart: () => void;
-  onListenEnd: () => void;
+  onListenEnd: (error?: string) => void;
 }
 
 export function useVoice({
+  isMuted = false,
+  voiceId,
   onTranscript,
   onSpeakStart,
   onSpeakEnd,
@@ -21,97 +22,155 @@ export function useVoice({
   onListenEnd,
 }: UseVoiceOptions) {
   const [isSupported, setIsSupported] = useState(true);
-  const recognitionRef = useRef<SpeechRecognitionType | null>(null);
   const [isListening, setIsListening] = useState(false);
+  const wsRef = useRef<WebSocket | null>(null);
+  const isMutedRef = useRef(isMuted);
 
-  // Check speech API support
+  useEffect(() => {
+    isMutedRef.current = isMuted;
+  }, [isMuted]);
+
   useEffect(() => {
     if (typeof window === 'undefined') return;
 
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const win = window as any;
-    const SpeechRecognitionAPI = win.SpeechRecognition || win.webkitSpeechRecognition;
+    let ws: WebSocket;
+    
+    const connectWS = () => {
+      ws = new WebSocket('ws://localhost:8000/ws');
+      wsRef.current = ws;
 
-    if (!SpeechRecognitionAPI) {
-      setIsSupported(false);
-      return;
-    }
+      ws.onopen = () => {
+        setIsListening(true);
+        if(!isMutedRef.current) onListenStart();
+      };
 
-    const recognition = new SpeechRecognitionAPI();
-    recognition.lang = 'pt-BR';
-    recognition.continuous = false;
-    recognition.interimResults = false;
+      ws.onmessage = (event) => {
+        if (isMutedRef.current) return;
+        try {
+          const data = JSON.parse(event.data);
+          if (data.type === 'listen_start') {
+            setIsListening(true);
+            onListenStart();
+          } else if (data.type === 'listen_end') {
+            setIsListening(false);
+            onListenEnd();
+          } else if (data.type === 'transcript') {
+            onTranscript(data.text);
+          }
+        } catch (e) {
+          console.error("Erro parsing WS", e);
+        }
+      };
 
-    recognition.onstart = () => {
-      setIsListening(true);
-      onListenStart();
+      ws.onerror = (e) => {
+        console.error('WebSocket do Jarvis Error:', e);
+        setIsListening(false);
+        onListenEnd('Erro conexao Python');
+      };
+
+      ws.onclose = () => {
+        setIsListening(false);
+        onListenEnd('Desconectado');
+        // Tentativa de reconectar a cada 3 segundos se o backend cair
+        setTimeout(connectWS, 3000);
+      };
     };
 
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    recognition.onresult = (event: any) => {
-      const transcript = event.results[0][0].transcript;
-      onTranscript(transcript);
-    };
+    connectWS();
 
-    recognition.onerror = () => {
-      setIsListening(false);
-      onListenEnd();
+    return () => {
+      if (ws) {
+        ws.onclose = null; // evita loop
+        ws.close();
+      }
     };
-
-    recognition.onend = () => {
-      setIsListening(false);
-      onListenEnd();
-    };
-
-    recognitionRef.current = recognition;
   }, [onTranscript, onListenStart, onListenEnd]);
 
   const startListening = useCallback(() => {
-    if (!recognitionRef.current) return;
-    try {
-      recognitionRef.current.start();
-    } catch {
-      // Already started
+    // Como o Python ouve de forma global via WS, "startListening" no frontend 
+    // agora age mais como um estado local, mas a conexão se mantem.
+    if(wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+      if(!isMutedRef.current) onListenStart();
     }
-  }, []);
+  }, [onListenStart]);
 
   const stopListening = useCallback(() => {
-    if (!recognitionRef.current) return;
-    try {
-      recognitionRef.current.stop();
-    } catch {
-      // Not started
+    if(wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+      onListenEnd();
     }
-  }, []);
+  }, [onListenEnd]);
+
+  const currentAudioRef = useRef<HTMLAudioElement | null>(null);
 
   const speak = useCallback(
-    (text: string) => {
+    async (text: string) => {
       if (typeof window === 'undefined') return;
 
-      // Cancel any ongoing speech
+      if (currentAudioRef.current) {
+        currentAudioRef.current.pause();
+        currentAudioRef.current.currentTime = 0;
+      }
       window.speechSynthesis.cancel();
 
-      const utterance = new SpeechSynthesisUtterance(text);
-      utterance.lang = 'pt-BR';
-      utterance.rate = 0.92;
-      utterance.pitch = 0.8;
+      onSpeakStart();
 
-      // Try to find a pt-BR voice, preferring male
-      const voices = window.speechSynthesis.getVoices();
-      const maleVoice = voices.find(
-        (v) => v.lang.startsWith('pt') && /male/i.test(v.name)
-      );
-      const anyPtVoice = voices.find((v) => v.lang.startsWith('pt'));
-      if (maleVoice) utterance.voice = maleVoice;
-      else if (anyPtVoice) utterance.voice = anyPtVoice;
+      try {
+        const res = await fetch('/api/speak', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ text, voiceId })
+        });
 
-      utterance.onstart = () => onSpeakStart();
-      utterance.onend = () => onSpeakEnd();
-      utterance.onerror = () => onSpeakEnd();
+        if (!res.ok) throw new Error('ElevenLabs TTS failed');
 
-      window.speechSynthesis.speak(utterance);
+        const blob = await res.blob();
+        const url = URL.createObjectURL(blob);
+        const audio = new Audio(url);
+        currentAudioRef.current = audio;
+
+        audio.onended = () => {
+          onSpeakEnd();
+          URL.revokeObjectURL(url);
+        };
+        audio.onerror = () => {
+          onSpeakEnd();
+          URL.revokeObjectURL(url);
+        };
+
+        await audio.play();
+      } catch (err) {
+        console.error('NEXUS TTS Error (Fallback to Web Speech):', err);
+        
+        const utterance = new SpeechSynthesisUtterance(text);
+        utterance.lang = 'pt-BR';
+        utterance.rate = 1.05;
+        utterance.pitch = 1.15;
+
+        const isFemale = voiceId === '21m00Tcm4TlvDq8ikWAM' || voiceId === 'AZnzlk1XvdvUeBnXmlld';
+        const voices = window.speechSynthesis.getVoices();
+        
+        let bestVoice;
+        
+        // Try to respect the gender selection using Web Speech API name heuristic
+        if (isFemale) {
+           bestVoice = voices.find((v) => v.lang.startsWith('pt') && /maria|luciana|vitoria|female|woman|mulher/i.test(v.name));
+        } else {
+           bestVoice = voices.find((v) => v.lang.startsWith('pt') && /daniel|thiago|ricardo|male|man|homem/i.test(v.name));
+        }
+
+        // Fallbacks
+        if (!bestVoice) bestVoice = voices.find((v) => v.lang.startsWith('pt') && (v.name.includes('Google') || v.name.includes('Natural') || v.name.includes('Online')));
+        if (!bestVoice) bestVoice = voices.find((v) => v.lang.startsWith('pt'));
+        
+        if (bestVoice) utterance.voice = bestVoice;
+
+        utterance.onend = () => onSpeakEnd();
+        utterance.onerror = () => onSpeakEnd();
+
+        window.speechSynthesis.speak(utterance);
+      }
     },
-    [onSpeakStart, onSpeakEnd]
+    [onSpeakStart, onSpeakEnd, voiceId]
   );
 
   return {

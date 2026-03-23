@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import "./globals.css";
 import { Geist } from "next/font/google";
 import { cn } from "@/lib/utils";
+import TitleBar from "@/components/TitleBar";
 
 const geist = Geist({subsets:['latin'],variable:'--font-sans'});
 
@@ -23,7 +24,12 @@ export default function RootLayout({
           rel="stylesheet"
         />
       </head>
-      <body className="h-full overflow-hidden bg-nexus-bg">{children}</body>
+      <body className="h-full overflow-hidden bg-nexus-bg flex flex-col">
+        <TitleBar />
+        <main className="flex-1 overflow-hidden relative">
+          {children}
+        </main>
+      </body>
     </html>
   );
 }

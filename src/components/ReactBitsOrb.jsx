@@ -1,6 +1,6 @@
 import { Mesh, Program, Renderer, Triangle, Vec3 } from 'ogl';
 import { useEffect, useRef } from 'react';
-import './Orb.css';
+import './ReactBitsOrb.css';
 
 export default function Orb({
   hue = 0,
@@ -183,6 +183,20 @@ export default function Orb({
     }
   `;
 
+  const hueRef = useRef(hue);
+  const hoverIntensityRef = useRef(hoverIntensity);
+  const rotateOnHoverRef = useRef(rotateOnHover);
+  const forceHoverStateRef = useRef(forceHoverState);
+  const backgroundColorRef = useRef(backgroundColor);
+
+  useEffect(() => {
+    hueRef.current = hue;
+    hoverIntensityRef.current = hoverIntensity;
+    rotateOnHoverRef.current = rotateOnHover;
+    forceHoverStateRef.current = forceHoverState;
+    backgroundColorRef.current = backgroundColor;
+  }, [hue, hoverIntensity, rotateOnHover, forceHoverState, backgroundColor]);
+
   useEffect(() => {
     const container = ctnDom.current;
     if (!container) return;
@@ -201,11 +215,11 @@ export default function Orb({
         iResolution: {
           value: new Vec3(gl.canvas.width, gl.canvas.height, gl.canvas.width / gl.canvas.height)
         },
-        hue: { value: hue },
+        hue: { value: hueRef.current },
         hover: { value: 0 },
         rot: { value: 0 },
-        hoverIntensity: { value: hoverIntensity },
-        backgroundColor: { value: hexToVec3(backgroundColor) }
+        hoverIntensity: { value: hoverIntensityRef.current },
+        backgroundColor: { value: hexToVec3(backgroundColorRef.current) }
       }
     });
 
@@ -261,14 +275,14 @@ export default function Orb({
       const dt = (t - lastTime) * 0.001;
       lastTime = t;
       program.uniforms.iTime.value = t * 0.001;
-      program.uniforms.hue.value = hue;
-      program.uniforms.hoverIntensity.value = hoverIntensity;
-      program.uniforms.backgroundColor.value = hexToVec3(backgroundColor);
+      program.uniforms.hue.value = hueRef.current;
+      program.uniforms.hoverIntensity.value = hoverIntensityRef.current;
+      program.uniforms.backgroundColor.value = hexToVec3(backgroundColorRef.current);
 
-      const effectiveHover = forceHoverState ? 1 : targetHover;
+      const effectiveHover = forceHoverStateRef.current ? 1 : targetHover;
       program.uniforms.hover.value += (effectiveHover - program.uniforms.hover.value) * 0.1;
 
-      if (rotateOnHover && effectiveHover > 0.5) {
+      if (rotateOnHoverRef.current && effectiveHover > 0.5) {
         currentRot += dt * rotationSpeed;
       }
       program.uniforms.rot.value = currentRot;
@@ -286,7 +300,7 @@ export default function Orb({
       gl.getExtension('WEBGL_lose_context')?.loseContext();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [hue, hoverIntensity, rotateOnHover, forceHoverState, backgroundColor]);
+  }, []);
 
   return <div ref={ctnDom} className="orb-container" />;
 }
